@@ -1,23 +1,25 @@
 import { Seller } from '../types';
 import { dbService } from './db';
 
-// ponytail: kelompokkan seller ACTIVE per NamaSeller (Gudang); legacy tanpa Gudang fallback ke AkunSeller agar tidak masuk grup "Unknown".
+// ponytail: legacy tanpa Gudang (NamaSeller kosong) -> satu grup "Belum Dikelompokkan",
+// BUKAN optgroup per akun (yang bikin label==option tampil dobel di native <select>).
 export function groupActiveSellers(sellers: Seller[]): [string, Seller[]][] {
   const groups = new Map<string, Seller[]>();
   (sellers || []).forEach((s) => {
     if (!s || !s.AkunSeller?.trim()) return;
     if ((s.statusAktif || 'ACTIVE').toString().trim().toUpperCase() !== 'ACTIVE') return;
-    const groupLabel = (s.NamaSeller || '').trim() || s.AkunSeller.trim();
+    const groupLabel = (s.NamaSeller || '').trim() || 'Belum Dikelompokkan';
     const list = groups.get(groupLabel) || [];
     list.push(s);
     groups.set(groupLabel, list);
   });
   return Array.from(groups.entries())
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([label, list]) => [
-      label,
-      list.sort((a, b) => a.AkunSeller.localeCompare(b.AkunSeller)),
-    ]);
+    .sort((a, b) => {
+      const aLast = a[0] === 'Belum Dikelompokkan' ? 1 : 0;
+      const bLast = b[0] === 'Belum Dikelompokkan' ? 1 : 0;
+      return aLast - bLast || a[0].localeCompare(b[0]);
+    })
+    .map(([label, list]) => [label, list.sort((x, y) => x.AkunSeller.localeCompare(y.AkunSeller))]);
 }
 
 class SellerServiceManager {

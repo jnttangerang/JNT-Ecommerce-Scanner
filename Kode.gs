@@ -1051,6 +1051,146 @@ function selfCheckSeller() {
   return "OK";
 }
 
+// Script sekali jalan untuk merapikan duplikat MASTER_SELLER berdasarkan norm(AkunSeller).
+function dedupeSellersOnce_() {
+  const DRY_RUN = true; // Ubah ke false setelah cek Executions log DRY RUN
+  const CHUNK_SIZE = 500;
+  const TARGET_SHEETS = ["MASTER_TRANSAKSI", "DATA_RETUR", "DATA_RETUR_SERAH", "DATA_CANCEL_SERAH"];
+  const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  const sellerSheet = sellerSheet_(ss);
+  const lastRow = sellerSheet.getLastRow();
+  if (lastRow <= 1) {
+    Logger.log("MASTER_SELLER kosong.");
+    return { dryRun: DRY_RUN, groups: 0 };
+  }
+
+  const norm = function(v) { return (v || "").toString().trim().toLowerCase(); };
+  const sCols = Math.max(SELLER_HEADERS.length, sellerSheet.getLastColumn());
+  const sHeaders = sellerSheet.getRange(1, 1, 1, sCols).getValues()[0].map(function(h) { return norm(h).replace(/[\s_]+/g, ""); });
+  const iId = sHeaders.indexOf("id") !== -1 ? sHeaders.indexOf("id") : 0;
+  const iAkun = sHeaders.indexOf("akunseller") !== -1 ? sHeaders.indexOf("akunseller") : 3;
+  const iStatus = sHeaders.indexOf("status") !== -1 ? sHeaders.indexOf("status") : 12;
+
+  const sRows = sellerSheet.getRange(2, 1, lastRow - 1, sCols).getValues();
+  const byAkun = {};
+  for (let r = 0; r < sRows.length; r++) {
+    const id = (sRows[r][iId] || "").toString().trim();
+    const akunKey = norm(sRows[r][iAkun]);
+    if (!id || !akunKey) continue;
+    if (!byAkun[akunKey]) byAkun[akunKey] = [];
+    byAkun[akunKey].push({ rowNum: r + 2, id: id, akun: (sRows[r][iAkun] || "").toString().trim(), status: (sRows[r][iStatus] || "ACTIVE").toString().trim() });
+  }
+
+  // Baca sheet transaksi sekali per sheet untuk hitung referensi SellerID
+  const refCounts = {};
+  const sheetCache = [];
+  for (let s = 0; s < TARGET_SHEETS.length; s++) {
+    const shName = TARGET_SHEETS[s];
+    const sh = ss.getSheetByName(shName);
+    if (!sh || sh.getLastRow() <= 1) continue;
+    const cols = Math.max(1, sh.getLastColumn());
+    const hdrs = sh.getRange(1, 1, 1, cols).getValues()[0].map(function(h) { return norm(h).replace(/[\s_]+/g, ""); });
+    const selColIdx = hdrs.indexOf("sellerid");
+    if (selColIdx === -1) continue;
+    const idColVals = sh.getRange(2, selColIdx + 1, sh.getLastRow() - 1, 1).getValues();
+    for (let i = 0; i < idColVals.length; i++) {
+      const sid = (idColVals[i][0] || "").toString().trim();
+      if (sid) refCounts[sid] = (refCounts[sid] || 0) + 1;
+    }
+    sheetCache.push({ name: shName, sheet: sh, colNum: selColIdx + 1, colVals: idColVals });
+  }
+
+  // Filter hanya grup duplikat (count > 1) dan pilih primary
+  const idMap = {}; // dupId -> primaryId
+  const disableRows = []; // { rowNum, id, akun }
+  const plan = [];
+  const akunKeys = Object.keys(byAkun);
+
+  for (let k = 0; k < akunKeys.length; k++) {
+    const key = akunKeys[k];
+    const group = byAkun[key];
+    if (group.length <= 1) continue;
+
+    // ponytail: tie-break tanpa CreatedAt: terbanyak ref -> baris teratas -> ID terkecil.
+    group.sort(function(a, b) {
+      const diffRef = (refCounts[b.id] || 0) - (refCounts[a.id] || 0);
+      if (diffRef !== 0) return diffRef;
+      if (a.rowNum !== b.rowNum) return a.rowNum - b.rowNum;
+      return a.id.localeCompare(b.id);
+    });
+
+    const primary = group[0];
+    const dupIds = [];
+    for (let g = 1; g < group.length; g++) {
+      idMap[group[g].id] = primary.id;
+      dupIds.push(group[g].id);
+      if (norm(group[g].status) !== "inactive") {
+        disableRows.push({ rowNum: group[g].rowNum, id: group[g].id, akun: group[g].akun });
+      }
+    }
+
+    const perSheet = {};
+    for (let c = 0; c < sheetCache.length; c++) {
+      let hit = 0;
+      const vals = sheetCache[c].colVals;
+      for (let i = 0; i < vals.length; i++) {
+        if (dupIds.indexOf((vals[i][0] || "").toString().trim()) !== -1) hit++;
+      }
+      perSheet[sheetCache[c].name] = hit;
+    }
+    plan.push({ akunKey: key, primaryId: primary.id, primaryRefs: refCounts[primary.id] || 0, dupIds: dupIds, reassignPerSheet: perSheet });
+  }
+
+  Logger.log("[dedupeSellersOnce_] DRY_RUN=" + DRY_RUN + " | Duplicate groups=" + plan.length);
+  for (let p = 0; p < plan.length; p++) {
+    Logger.log(JSON.stringify(plan[p]));
+  }
+  if (DRY_RUN || plan.length === 0) return { dryRun: DRY_RUN, plan: plan };
+
+  // Reassign SellerID terlebih dahulu per sheet (batch chunked)
+  for (let c = 0; c < sheetCache.length; c++) {
+    const sc = sheetCache[c];
+    const dirtyChunks = {}; // chunkStartRow -> values
+    for (let i = 0; i < sc.colVals.length; i++) {
+      const cur = (sc.colVals[i][0] || "").toString().trim();
+      if (idMap[cur]) {
+        sc.colVals[i][0] = idMap[cur];
+        const chunkIdx = Math.floor(i / CHUNK_SIZE);
+        dirtyChunks[chunkIdx] = true;
+      }
+    }
+    const chunkKeys = Object.keys(dirtyChunks);
+    for (let ck = 0; ck < chunkKeys.length; ck++) {
+      const startIdx = Number(chunkKeys[ck]) * CHUNK_SIZE;
+      const slice = sc.colVals.slice(startIdx, startIdx + CHUNK_SIZE);
+      try {
+        sc.sheet.getRange(startIdx + 2, sc.colNum, slice.length, 1).setValues(slice);
+      } catch (err) {
+        // ponytail: batch gagal -> fallback per baris dalam chunk agar 1 baris error tidak membatalkan semuanya.
+        Logger.log("Batch error sheet=" + sc.name + " startRow=" + (startIdx + 2) + ": " + err);
+        for (let r = 0; r < slice.length; r++) {
+          try {
+            sc.sheet.getRange(startIdx + 2 + r, sc.colNum).setValue(slice[r][0]);
+          } catch (rowErr) {
+            Logger.log("Row error sheet=" + sc.name + " row=" + (startIdx + 2 + r) + ": " + rowErr);
+          }
+        }
+      }
+    }
+  }
+
+  // Soft-disable baris non-primary di MASTER_SELLER (Status = INACTIVE)
+  for (let d = 0; d < disableRows.length; d++) {
+    try {
+      sellerSheet.getRange(disableRows[d].rowNum, iStatus + 1).setValue("INACTIVE");
+    } catch (err) {
+      Logger.log("Disable error sheet=MASTER_SELLER row=" + disableRows[d].rowNum + ": " + err);
+    }
+  }
+
+  return { dryRun: false, mergedGroups: plan.length, disabledRows: disableRows.length };
+}
+
 // ---------- FIX 2: kunci agar 2 perangkat tidak menulis resi ganda ----------
 
 // ponytail: satu kunci global untuk seluruh script; pecah per-outlet jika antrean sync terasa lambat.
