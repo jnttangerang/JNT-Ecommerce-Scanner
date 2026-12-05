@@ -135,11 +135,15 @@ export interface DashboardStats {
 export interface Seller {
   id: string;
   kodeSeller: string;
-  nama: string;
+  NamaSeller: string; // Gudang/Entity (opsional pada legacy; fallback ke AkunSeller di UI)
+  AkunSeller: string; // Nama akun toko online (wajib, unik)
+  NoHP: string;
+  Alamat: string;
   kategoriProduk?: string;
-  noHp?: string;
-  alamat?: string;
+  adminSeller?: string;
   gps?: string;
+  radius?: string;
+  pickupTime?: string;
   statusAktif: 'ACTIVE' | 'INACTIVE';
   targetHarian?: number;
   catatan?: string;

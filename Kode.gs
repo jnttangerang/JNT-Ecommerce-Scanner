@@ -38,7 +38,7 @@ const RESI_HEADERS = [
 function doGet(e) {
   try {
     const action = e.parameter.action;
-    if (action === "get_master_seller") {
+    if (action === "get_master_seller" || action === "get_sellers") {
       return handleGetMasterSeller();
     } else if (action === "get_data_master") {
       return handleGetDataMaster();
@@ -66,7 +66,7 @@ function doPost(e) {
 
     if (action === "sync_master_seller") {
       return handleSyncMasterSeller(payload);
-    } else if (action === "save_master_seller") {
+    } else if (action === "save_master_seller" || action === "save_seller") {
       return handleSaveMasterSeller(payload);
     } else if (action === "update_master_seller") {
       return handleUpdateMasterSeller(payload);
@@ -77,7 +77,7 @@ function doPost(e) {
     } else if (action === "sync_batch") {
       return handleSyncBatch(payload.records);
     } else if (action === "add_seller") {
-      return handleAddSeller(payload.sellerName);
+      return handleAddSeller(payload);
     } else if (action === "add_operator") {
       return handleAddOperator(payload.operatorName);
     } else if (action === "add_outlet") {
@@ -229,24 +229,25 @@ function syncBatchLocked_(records) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
-function handleAddSeller(name) {
-  const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
-  const sheet = ss.getSheetByName("Seller List") || ss.getSheetByName("Daftar Seller") || ss.insertSheet("Seller List");
-  if (sheet.getLastRow() === 0) {
-    sheet.appendRow(["Nama Seller"]);
-    sheet.getRange(1, 1).setFontWeight("bold").setBackground("#f1f5f9");
+function handleAddSeller(payloadOrName) {
+  const sellerObj = typeof payloadOrName === "string"
+    ? { AkunSeller: payloadOrName }
+    : (payloadOrName && payloadOrName.seller ? payloadOrName.seller : (payloadOrName || {}));
+  const akun = (sellerObj.AkunSeller || sellerObj.akunSeller || sellerObj.sellerName || sellerObj.nama || "").toString().trim();
+  if (!akun) {
+    return jsonOut_({ success: false, error: "Akun Seller wajib diisi" });
   }
-  
-  const data = sheet.getRange(2, 1, Math.max(1, sheet.getLastRow() - 1), 1).getValues();
-  const exists = data.some(row => row[0].toString().toLowerCase() === name.trim().toLowerCase());
-  
-  if (!exists) {
-    sheet.appendRow([name.trim()]);
-    return ContentService.createTextOutput(JSON.stringify({ success: true, message: "Seller ditambahkan" }))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-  return ContentService.createTextOutput(JSON.stringify({ success: false, error: "Seller sudah ada" }))
-    .setMimeType(ContentService.MimeType.JSON);
+  return handleSaveMasterSeller({
+    seller: {
+      id: sellerObj.id || ("SEL_" + Date.now()),
+      kodeSeller: sellerObj.kodeSeller || ("KS-" + Date.now()),
+      NamaSeller: sellerObj.NamaSeller || sellerObj.namaSeller || "",
+      AkunSeller: akun,
+      NoHP: sellerObj.NoHP || sellerObj.noHp || "",
+      Alamat: sellerObj.Alamat || sellerObj.alamat || "",
+      statusAktif: sellerObj.statusAktif || "ACTIVE"
+    }
+  });
 }
 
 function handleAddOperator(name) {
@@ -291,51 +292,29 @@ function handleAddOutlet(name) {
 
 function handleGetMasters() {
   const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
-  
-  // Get Sellers: Check MASTER_SELLER sheet first, then fallback to Seller List / Daftar Seller
-  let sellers = [];
-  const masterSellerSheet = ss.getSheetByName("MASTER_SELLER") || 
-                            ss.getSheetByName("MASTER SELLERS") || 
-                            ss.getSheetByName("MASTER_SELLERS") ||
-                            ss.getSheetByName("Master_Seller");
-                            
-  if (masterSellerSheet && masterSellerSheet.getLastRow() > 1) {
-    const lastRow = masterSellerSheet.getLastRow();
-    const lastCol = Math.max(1, masterSellerSheet.getLastColumn());
-    const headerRow = masterSellerSheet.getRange(1, 1, 1, lastCol).getValues()[0].map(h => (h || "").toString().toLowerCase().trim());
-    
-    // Find name column index (1-based)
-    let nameCol = -1;
-    for (let i = 0; i < headerRow.length; i++) {
-      const h = headerRow[i];
-      if ((h.indexOf("nama") !== -1 || h.indexOf("seller") !== -1 || h.indexOf("toko") !== -1) && 
-          h.indexOf("kode") === -1 && h.indexOf("admin") === -1 && h.indexOf("no") === -1) {
-        nameCol = i + 1;
-        break;
-      }
-    }
-    // Fallback: column 3 (standard template: ID, Kode, Nama), then 2, then 1
-    if (nameCol === -1) {
-      nameCol = lastCol >= 3 ? 3 : (lastCol >= 2 ? 2 : 1);
-    }
-    
-    const rows = masterSellerSheet.getRange(2, nameCol, lastRow - 1, 1).getValues();
-    for (let r = 0; r < rows.length; r++) {
-      const val = (rows[r][0] || "").toString().trim();
-      if (val && !sellers.some(s => s.toLowerCase() === val.toLowerCase())) {
-        sellers.push(val);
-      }
-    }
-  }
-  
+  const sellers = readMasterSellers_(ss);
+  const seenAkun = {};
+  sellers.forEach(function(s) {
+    if (s.AkunSeller) seenAkun[s.AkunSeller.toLowerCase()] = true;
+  });
+
   // Fallback / merge from Seller List or Daftar Seller if any
   const sellerSheet = ss.getSheetByName("Seller List") || ss.getSheetByName("Daftar Seller");
   if (sellerSheet && sellerSheet.getLastRow() > 1) {
     const rows = sellerSheet.getRange(2, 1, sellerSheet.getLastRow() - 1, 1).getValues();
     for (let r = 0; r < rows.length; r++) {
       const val = (rows[r][0] || "").toString().trim();
-      if (val && !sellers.some(s => s.toLowerCase() === val.toLowerCase())) {
-        sellers.push(val);
+      if (val && !seenAkun[val.toLowerCase()]) {
+        seenAkun[val.toLowerCase()] = true;
+        sellers.push({
+          id: "SEL_LEGACY_" + r + "_" + val.replace(/[^A-Z0-9]/ig, ""),
+          kodeSeller: "KS-" + (val.replace(/[^A-Z0-9]/ig, "") || r),
+          NamaSeller: "",
+          AkunSeller: val,
+          NoHP: "",
+          Alamat: "",
+          statusAktif: "ACTIVE"
+        });
       }
     }
   }
@@ -781,28 +760,49 @@ function handleSaveDataMaster(keysValues) {
 }
 
 
+function readMasterSellers_(ss) {
+  const sheet = sellerSheet_(ss);
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return [];
+  const data = sheet.getRange(2, 1, lastRow - 1, SELLER_HEADERS.length).getValues();
+  const list = [];
+  for (let i = 0; i < data.length; i++) {
+    const r = data[i];
+    const akun = (r[3] || "").toString().trim();
+    if (!akun) continue;
+    list.push({
+      id: (r[0] || "").toString().trim(),
+      kodeSeller: (r[1] || "").toString().trim(),
+      NamaSeller: (r[2] || "").toString().trim(),
+      AkunSeller: akun,
+      kategoriProduk: (r[4] || "").toString().trim(),
+      adminSeller: (r[5] || "").toString().trim(),
+      NoHP: (r[6] || "").toString().trim(),
+      Alamat: (r[7] || "").toString().trim(),
+      gps: (r[8] || "").toString().trim(),
+      radius: (r[9] || "").toString().trim(),
+      pickupTime: (r[10] || "").toString().trim(),
+      targetHarian: Number(r[11]) || 0,
+      statusAktif: ((r[12] || "ACTIVE").toString().trim().toUpperCase() === "INACTIVE") ? "INACTIVE" : "ACTIVE",
+      catatan: (r[13] || "").toString().trim()
+    });
+  }
+  return list;
+}
+
+function handleGetSellers() {
+  return handleGetMasterSeller();
+}
+
 function handleGetMasterSeller() {
   const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
-  let sheet = ss.getSheetByName("MASTER_SELLER") || 
-              ss.getSheetByName("MASTER SELLERS") || 
-              ss.getSheetByName("MASTER_SELLERS") ||
-              ss.getSheetByName("Master_Seller");
-  if (!sheet) {
-    sheet = ss.insertSheet("MASTER_SELLER");
-    sheet.appendRow(["ID", "Kode Seller", "Nama", "Kategori Produk", "No. HP Admin Seller", "Alamat", "Titik GPS", "Status Aktif", "Jumlah Paket Harian", "Catatan", "updatedAt"]);
-  }
+  const sheet = sellerSheet_(ss);
   const lastRow = sheet.getLastRow();
   const lastCol = Math.max(1, sheet.getLastColumn());
-  let values = [];
-  let headers = [];
-  if (lastRow >= 1 && lastCol >= 1) {
-    headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(h => (h || "").toString().trim());
-  }
-  if (lastRow > 1 && lastCol >= 1) {
-    values = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
-  }
-  return ContentService.createTextOutput(JSON.stringify({ success: true, values: values, headers: headers }))
-    .setMimeType(ContentService.MimeType.JSON);
+  const headers = lastRow >= 1 ? sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(h => (h || "").toString().trim()) : SELLER_HEADERS;
+  const values = lastRow > 1 ? sheet.getRange(2, 1, lastRow - 1, lastCol).getValues() : [];
+  const sellers = readMasterSellers_(ss);
+  return jsonOut_({ success: true, sellers: sellers, values: values, headers: headers });
 }
 
 
@@ -839,59 +839,123 @@ function handleDeleteMasterSeller(payload) {
  * Tidak diubah: handleGetMasterSeller, handleDeleteMasterSeller, auth, routing outlet.
  */
 
-// Header MASTER_SELLER asli (13 kolom, A:M)
+// Header MASTER_SELLER v2 (14 kolom, A:N): memisahkan NamaSeller (Gudang) & AkunSeller (Toko Online)
 const SELLER_HEADERS = [
-  "ID", "Kode Seller", "Nama Seller", "Kategori", "Admin Seller", "No HP",
-  "Alamat", "GPS", "Radius", "Pickup Time", "Target Harian", "Status", "Catatan"
+  "ID", "KodeSeller", "NamaSeller", "AkunSeller", "Kategori", "AdminSeller", "NoHP",
+  "Alamat", "GPS", "Radius", "PickupTime", "TargetHarian", "Status", "Catatan"
 ];
 
 function jsonOut_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
-// ---------- FIX 1: MASTER_SELLER 13 kolom ----------
+// ponytail: auto-migrasi non-destruktif sheet 13-kolom lama (geser col C lama -> col D AkunSeller, kosongkan col C NamaSeller).
+function ensureSellerSchema_(sh) {
+  if (!sh) return;
+  if (sh.getLastRow() === 0) {
+    sh.appendRow(SELLER_HEADERS);
+    return;
+  }
+  const lastCol = Math.max(1, sh.getLastColumn());
+  const rawHeaders = sh.getRange(1, 1, 1, lastCol).getValues()[0];
+  const normHeaders = rawHeaders.map(function(h) { return (h || "").toString().toLowerCase().replace(/[\s_]+/g, ""); });
+  if (normHeaders.indexOf("akunseller") === -1) {
+    if (lastCol >= 3) {
+      sh.insertColumnAfter(3);
+    }
+    const maxCols = sh.getMaxColumns();
+    if (maxCols < SELLER_HEADERS.length) {
+      sh.insertColumnsAfter(maxCols, SELLER_HEADERS.length - maxCols);
+    }
+    sh.getRange(1, 1, 1, SELLER_HEADERS.length).setValues([SELLER_HEADERS]);
+    const lastRow = sh.getLastRow();
+    if (lastRow > 1) {
+      const cdRange = sh.getRange(2, 3, lastRow - 1, 2);
+      const cdVals = cdRange.getValues();
+      for (let i = 0; i < cdVals.length; i++) {
+        const legacyToko = (cdVals[i][0] || "").toString().trim();
+        const existingAkun = (cdVals[i][1] || "").toString().trim();
+        if (legacyToko && !existingAkun) {
+          cdVals[i][1] = legacyToko; // col D: AkunSeller
+          cdVals[i][0] = "";         // col C: NamaSeller (Gudang kosong untuk data lama)
+        }
+      }
+      cdRange.setValues(cdVals);
+    }
+  } else if (sh.getMaxColumns() < SELLER_HEADERS.length) {
+    sh.insertColumnsAfter(sh.getMaxColumns(), SELLER_HEADERS.length - sh.getMaxColumns());
+  }
+}
 
 function sellerSheet_(ss) {
-  let sh = ss.getSheetByName("MASTER_SELLER");
+  let sh = ss.getSheetByName("MASTER_SELLER") ||
+           ss.getSheetByName("MASTER SELLERS") ||
+           ss.getSheetByName("MASTER_SELLERS") ||
+           ss.getSheetByName("Master_Seller");
   if (!sh) {
     sh = ss.insertSheet("MASTER_SELLER");
-    sh.appendRow(SELLER_HEADERS);
   }
-  const maxCols = sh.getMaxColumns();
-  if (maxCols < SELLER_HEADERS.length) sh.insertColumnsAfter(maxCols, SELLER_HEADERS.length - maxCols);
+  ensureSellerSchema_(sh);
   return sh;
 }
 
-// Bangun 1 baris 13 kolom. Field yang tidak dikirim klien mempertahankan nilai lama (old).
+// Bangun 1 baris 14 kolom. Field yang tidak dikirim klien mempertahankan nilai lama (old).
 function sellerRow_(s, old) {
   old = old || [];
-  const pick = (v, i) => (v !== undefined && v !== null ? v : (old[i] !== undefined ? old[i] : ""));
+  const pick = function(v, i) { return (v !== undefined && v !== null ? v : (old[i] !== undefined ? old[i] : "")); };
+  const akunVal = s.AkunSeller !== undefined ? s.AkunSeller : (s.akunSeller !== undefined ? s.akunSeller : s.nama);
+  const gudangVal = (s.AkunSeller !== undefined || s.akunSeller !== undefined)
+    ? (s.NamaSeller !== undefined ? s.NamaSeller : s.namaSeller)
+    : undefined;
+  const hpVal = s.NoHP !== undefined ? s.NoHP : s.noHp;
+  const alamatVal = s.Alamat !== undefined ? s.Alamat : s.alamat;
   return [
     pick(s.id, 0),
     pick(s.kodeSeller, 1),
-    pick(s.nama, 2),
-    pick(s.kategoriProduk, 3),
-    pick(s.adminSeller, 4),
-    pick(s.noHp, 5),
-    pick(s.alamat, 6),
-    pick(s.gps, 7),
-    pick(s.radius, 8),
-    pick(s.pickupTime, 9),
-    pick(s.targetHarian, 10),
-    pick(s.statusAktif, 11) || "ACTIVE",
-    pick(s.catatan, 12)
+    pick(gudangVal, 2),
+    pick(akunVal, 3),
+    pick(s.kategoriProduk, 4),
+    pick(s.adminSeller, 5),
+    pick(hpVal, 6),
+    pick(alamatVal, 7),
+    pick(s.gps, 8),
+    pick(s.radius, 9),
+    pick(s.pickupTime, 10),
+    pick(s.targetHarian, 11),
+    pick(s.statusAktif, 12) || "ACTIVE",
+    pick(s.catatan, 13)
   ];
+}
+
+function findDuplicateAkunSeller_(rows, akunSeller, excludeId) {
+  const norm = (akunSeller || "").toString().trim().toLowerCase();
+  if (!norm) return false;
+  for (let i = 0; i < rows.length; i++) {
+    if (excludeId && rows[i][0] === excludeId) continue;
+    const rowAkun = (rows[i][3] || "").toString().trim().toLowerCase();
+    if (rowAkun === norm) return true;
+  }
+  return false;
 }
 
 function handleSaveMasterSeller(payload) {
   const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
   const sheet = sellerSheet_(ss);
-  const seller = payload.seller;
+  const seller = (payload && payload.seller) ? payload.seller : (payload || {});
+  const akun = (seller.AkunSeller !== undefined ? seller.AkunSeller : (seller.akunSeller !== undefined ? seller.akunSeller : seller.nama) || "").toString().trim();
+  if (!akun) {
+    return jsonOut_({ success: false, error: "Akun Seller wajib diisi" });
+  }
   const lastRow = sheet.getLastRow();
   if (lastRow > 1) {
-    const data = sheet.getRange(2, 1, lastRow - 1, 2).getValues(); // [ID, Kode]
+    const data = sheet.getRange(2, 1, lastRow - 1, SELLER_HEADERS.length).getValues();
+    if (findDuplicateAkunSeller_(data, akun, null)) {
+      return jsonOut_({ success: false, error: "Akun Seller '" + akun + "' sudah terdaftar" });
+    }
     for (let i = 0; i < data.length; i++) {
-      if (data[i][1] === seller.kodeSeller) return jsonOut_({ success: false, error: "Kode Seller already exists" });
+      if (seller.kodeSeller && data[i][1] === seller.kodeSeller) {
+        return jsonOut_({ success: false, error: "Kode Seller already exists" });
+      }
     }
   }
   sheet.appendRow(sellerRow_(seller, null));
@@ -902,10 +966,14 @@ function handleUpdateMasterSeller(payload) {
   const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
   if (!ss.getSheetByName("MASTER_SELLER")) return jsonOut_({ success: false, error: "Sheet not found" });
   const sheet = sellerSheet_(ss);
-  const seller = payload.seller;
+  const seller = payload.seller || {};
   const lastRow = sheet.getLastRow();
   if (lastRow > 1) {
     const all = sheet.getRange(2, 1, lastRow - 1, SELLER_HEADERS.length).getValues();
+    const akun = (seller.AkunSeller !== undefined ? seller.AkunSeller : (seller.akunSeller !== undefined ? seller.akunSeller : "")).toString().trim();
+    if (akun && findDuplicateAkunSeller_(all, akun, seller.id)) {
+      return jsonOut_({ success: false, error: "Akun Seller '" + akun + "' sudah terdaftar" });
+    }
     for (let i = 0; i < all.length; i++) {
       if (all[i][0] !== seller.id) continue;
       if (seller.kodeSeller) {
@@ -930,15 +998,28 @@ function handleSyncMasterSeller(payload) {
   const all = lastRow > 1 ? sheet.getRange(2, 1, lastRow - 1, SELLER_HEADERS.length).getValues() : [];
   const idToIdx = {};
   const kodeToId = {};
+  const akunToId = {};
   for (let i = 0; i < all.length; i++) {
     if (all[i][0]) idToIdx[all[i][0]] = i;
     if (all[i][1]) kodeToId[all[i][1]] = all[i][0];
+    const rowAkun = (all[i][3] || "").toString().trim().toLowerCase();
+    if (rowAkun) akunToId[rowAkun] = all[i][0];
   }
 
   const appends = [];
   const errors = [];
   for (let i = 0; i < sellers.length; i++) {
     const s = sellers[i];
+    const akun = (s.AkunSeller !== undefined ? s.AkunSeller : (s.akunSeller !== undefined ? s.akunSeller : s.nama) || "").toString().trim();
+    if (!akun) {
+      errors.push("Akun Seller kosong pada baris " + (i + 1));
+      continue;
+    }
+    const akunKey = akun.toLowerCase();
+    if (akunToId[akunKey] && akunToId[akunKey] !== s.id) {
+      errors.push("Akun Seller '" + akun + "' sudah terdaftar.");
+      continue;
+    }
     if (kodeToId[s.kodeSeller] && kodeToId[s.kodeSeller] !== s.id) {
       errors.push("Kode Seller " + s.kodeSeller + " already exists.");
       continue;
@@ -947,6 +1028,7 @@ function handleSyncMasterSeller(payload) {
     if (idx !== undefined) {
       sheet.getRange(idx + 2, 1, 1, SELLER_HEADERS.length).setValues([sellerRow_(s, all[idx])]);
     } else {
+      akunToId[akunKey] = s.id;
       appends.push(sellerRow_(s, null));
     }
   }
@@ -958,14 +1040,14 @@ function handleSyncMasterSeller(payload) {
 
 // Cek cepat: jalankan dari editor Apps Script. Gagal = throw.
 function selfCheckSeller() {
-  const old = ["S1", "KS1", "Toko A", "Fashion", "Admin A", "0811", "Alamat", "gps", "50", "08:00", "20", "Aktif", "cat"];
-  const r = sellerRow_({ id: "S1", nama: "Toko B", noHp: "0822" }, old);
-  if (r.length !== 13) throw new Error("harus 13 kolom");
-  if (r[2] !== "Toko B" || r[5] !== "0822") throw new Error("kolom yang diubah salah posisi");
-  if (r[4] !== "Admin A" || r[8] !== "50" || r[9] !== "08:00" || r[10] !== "20" || r[11] !== "Aktif") {
+  const old = ["S1", "KS1", "Gudang A", "Toko A", "Fashion", "Admin A", "0811", "Alamat", "gps", "50", "08:00", "20", "ACTIVE", "cat"];
+  const r = sellerRow_({ id: "S1", AkunSeller: "Toko B", NoHP: "0822" }, old);
+  if (r.length !== 14) throw new Error("harus 14 kolom");
+  if (r[2] !== "Gudang A" || r[3] !== "Toko B" || r[6] !== "0822") throw new Error("kolom yang diubah salah posisi");
+  if (r[5] !== "Admin A" || r[9] !== "50" || r[10] !== "08:00" || r[11] !== "20" || r[12] !== "ACTIVE") {
     throw new Error("kolom lain tertimpa");
   }
-  if (sellerRow_({ id: "X" }, null)[11] !== "ACTIVE") throw new Error("default status salah");
+  if (sellerRow_({ id: "X", AkunSeller: "Y" }, null)[12] !== "ACTIVE") throw new Error("default status salah");
   return "OK";
 }
 

@@ -185,7 +185,10 @@ export const OwnerScreen: React.FC<OwnerDashboardProps> = ({ onStatusChanged, is
   }, [cloudConfig]);
 
   // Action states
+  const [newSellerGudang, setNewSellerGudang] = useState("");
   const [newSeller, setNewSeller] = useState("");
+  const [newSellerHp, setNewSellerHp] = useState("");
+  const [newSellerAlamat, setNewSellerAlamat] = useState("");
   const [newOperator, setNewOperator] = useState("");
   const [newOutlet, setNewOutlet] = useState("");
   const [showCleanConfirm, setShowCleanConfirm] = useState(false);
@@ -331,22 +334,41 @@ export const OwnerScreen: React.FC<OwnerDashboardProps> = ({ onStatusChanged, is
     }
   };
 
-  const handleAddSellerAndSave = (e: React.FormEvent) => {
+  const handleAddSellerAndSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSellerError("");
-    const name = newSeller.trim();
-    if (!name) return;
-    let success = true; try { SellerService.create({ kodeSeller: "KS-" + Date.now(), nama: name, statusAktif: "ACTIVE" }); } catch(e) { success = false; }
-    if (success) {
+    const akun = newSeller.trim();
+    const noHp = newSellerHp.trim();
+    if (!akun) {
+      setSellerError("Akun Seller wajib diisi");
+      return;
+    }
+    if (!noHp) {
+      setSellerError("No HP wajib diisi");
+      return;
+    }
+    try {
+      await SellerService.create({
+        kodeSeller: "KS-" + Date.now(),
+        NamaSeller: newSellerGudang.trim(),
+        AkunSeller: akun,
+        NoHP: noHp,
+        Alamat: newSellerAlamat.trim(),
+        statusAktif: "ACTIVE"
+      });
       setSellers(SellerService.getAll());
+      setNewSellerGudang("");
       setNewSeller("");
-    } else {
-      setSellerError("Seller sudah terdaftar atau tidak valid");
+      setNewSellerHp("");
+      setNewSellerAlamat("");
+    } catch (err: any) {
+      setSellerError(err?.message || "Seller sudah terdaftar atau tidak valid");
     }
   };
 
-  const handleDeleteSeller = (name: string) => {
-    const target = sellers.find(s => s.nama === name); if(target) SellerService.delete(target.id);
+  const handleDeleteSeller = (idOrAkun: string) => {
+    const target = sellers.find(s => s.id === idOrAkun || s.AkunSeller === idOrAkun);
+    if (target) SellerService.delete(target.id);
     setSellers(SellerService.getAll());
   };
 
@@ -406,40 +428,11 @@ export const OwnerScreen: React.FC<OwnerDashboardProps> = ({ onStatusChanged, is
       });
       const data = await response.json();
       if (data && data.success) {
-        // Map raw strings to objects
         let fetchedSellers: Seller[] = [];
         if (data.sellers && Array.isArray(data.sellers)) {
-          fetchedSellers = data.sellers.map((item: any, idx: number) => {
-            if (typeof item === 'string') {
-              return {
-                id: `SEL_PULL_${idx}_${item.replace(/[^A-Z0-9]/ig, '')}`,
-                kodeSeller: `KS-${item.replace(/[^A-Z0-9]/ig, '') || idx}`,
-                nama: item.trim(),
-                statusAktif: 'ACTIVE' as const,
-                syncStatus: 'SYNCED' as const
-              };
-            } else if (item && typeof item === 'object') {
-              const nama = item.NamaSeller || item.nama || item.Nama || item.SellerName || item.Nama_Seller || '';
-              const kodeSeller = item.kodeSeller || item.KodeSeller || item.kode || `KS-${nama.replace(/[^A-Z0-9]/ig, '') || idx}`;
-              const id = item.id || item.ID || `SEL_PULL_${idx}_${nama.replace(/[^A-Z0-9]/ig, '')}`;
-              return {
-                id: id,
-                kodeSeller: kodeSeller,
-                nama: nama.trim(),
-                statusAktif: item.statusAktif || item.StatusAktif || 'ACTIVE',
-                kategoriProduk: item.kategoriProduk || item.KategoriProduk,
-                noHp: item.noHp || item.NoHp || item.no_hp || item.No_HP,
-                alamat: item.alamat || item.Alamat,
-                gps: item.gps || item.GPS,
-                targetHarian: Number(item.targetHarian || item.TargetHarian) || 0,
-                catatan: item.catatan || item.Catatan,
-                updatedAt: item.updatedAt || item.UpdatedAt,
-                createdAt: item.createdAt || item.CreatedAt,
-                syncStatus: 'SYNCED' as const
-              };
-            }
-            return null;
-          }).filter(Boolean) as Seller[];
+          fetchedSellers = data.sellers
+            .map((item: any, idx: number) => SellerService.normalizeSeller(item, idx, "SEL_PULL"))
+            .filter(Boolean) as Seller[];
         }
         const uniqueOpNames = Array.from(new Set((data.operators || []).map((name: any) => typeof name === 'string' ? name.trim() : ''))).filter(Boolean);
         const fetchedOperators = uniqueOpNames.map(name => ({ NamaOperator: name }));
@@ -800,24 +793,58 @@ export const OwnerScreen: React.FC<OwnerDashboardProps> = ({ onStatusChanged, is
               </div>
 
               {/* Form Tambah Seller */}
-              <form onSubmit={handleAddSellerAndSave} className="flex gap-2 mb-4">
-                <input
-                  type="text"
-                  value={newSeller}
-                  onChange={(e) => {
-                    setNewSeller(e.target.value);
-                    setSellerError("");
-                  }}
-                  placeholder="Masukkan nama seller baru..."
-                  className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-800 text-xs focus:outline-none focus:border-red-650 font-semibold"
-                />
-                <button
-                  type="submit"
-                  className="bg-slate-900 hover:bg-black text-white font-bold px-4 py-2.5 rounded-xl cursor-pointer text-xs flex items-center space-x-1 border border-slate-900 transition"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>Tambah</span>
-                </button>
+              <form onSubmit={handleAddSellerAndSave} className="space-y-2 mb-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={newSellerGudang}
+                    onChange={(e) => {
+                      setNewSellerGudang(e.target.value);
+                      setSellerError("");
+                    }}
+                    placeholder="Nama Seller / Gudang (Opsional)"
+                    className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 text-xs focus:outline-none focus:border-red-650 font-semibold"
+                  />
+                  <input
+                    type="text"
+                    value={newSeller}
+                    onChange={(e) => {
+                      setNewSeller(e.target.value);
+                      setSellerError("");
+                    }}
+                    placeholder="Akun Seller * (Wajib & Unik)"
+                    className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 text-xs focus:outline-none focus:border-red-650 font-semibold"
+                  />
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="tel"
+                    value={newSellerHp}
+                    onChange={(e) => {
+                      setNewSellerHp(e.target.value);
+                      setSellerError("");
+                    }}
+                    placeholder="No HP * (Wajib)"
+                    className="sm:w-40 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 text-xs focus:outline-none focus:border-red-650 font-semibold"
+                  />
+                  <input
+                    type="text"
+                    value={newSellerAlamat}
+                    onChange={(e) => {
+                      setNewSellerAlamat(e.target.value);
+                      setSellerError("");
+                    }}
+                    placeholder="Alamat Gudang/Toko (Opsional)"
+                    className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 text-xs focus:outline-none focus:border-red-650 font-semibold"
+                  />
+                  <button
+                    type="submit"
+                    className="bg-slate-900 hover:bg-black text-white font-bold px-4 py-2 rounded-xl cursor-pointer text-xs flex items-center justify-center space-x-1 border border-slate-900 transition"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Tambah</span>
+                  </button>
+                </div>
               </form>
 
               {sellerError && (
@@ -829,17 +856,26 @@ export const OwnerScreen: React.FC<OwnerDashboardProps> = ({ onStatusChanged, is
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold">
-                      <th className="p-3">Nama Seller</th>
+                      <th className="p-3">Gudang / Akun Seller</th>
+                      <th className="p-3">No HP</th>
                       <th className="p-3 text-right">Aksi</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 bg-white">
                     {sellers.map((s) => (
-                      <tr key={s.nama} className="hover:bg-slate-50/50">
-                        <td className="p-3 font-semibold text-slate-800">{s.nama}</td>
+                      <tr key={s.id || s.AkunSeller} className="hover:bg-slate-50/50">
+                        <td className="p-3">
+                          <div className="font-semibold text-slate-800">{s.AkunSeller}</div>
+                          {s.NamaSeller && (
+                            <div className="text-[10px] text-slate-400 font-medium">{s.NamaSeller}</div>
+                          )}
+                        </td>
+                        <td className="p-3 text-[11px] text-slate-600 font-mono">
+                          {s.NoHP || "-"}
+                        </td>
                         <td className="p-3 text-right">
                           <button
-                            onClick={() => handleDeleteSeller(s.nama)}
+                            onClick={() => handleDeleteSeller(s.id || s.AkunSeller)}
                             className="text-red-500 hover:text-red-700 p-1.5 hover:bg-red-50 rounded-lg cursor-pointer transition-colors"
                             title="Hapus Seller"
                           >
@@ -3993,7 +4029,7 @@ export const OwnerScreen: React.FC<OwnerDashboardProps> = ({ onStatusChanged, is
                       <button
                         type="button"
                         onClick={() => {
-                          const sellerObj = sellers.find((s) => s.nama === r.Seller);
+                          const sellerObj = sellers.find((s) => s.AkunSeller === r.Seller);
                           setHandoverCancelModal({
                             seller: r.Seller,
                             sellerId: sellerObj?.id || "",

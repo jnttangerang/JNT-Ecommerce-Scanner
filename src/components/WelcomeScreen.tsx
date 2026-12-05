@@ -1,11 +1,11 @@
-import { SellerService } from '../utils/sellerService';
+import { SellerService, groupActiveSellers } from '../utils/sellerService';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
 
 import React, { useState, useEffect } from "react";
-import { Plus, Play, User, Home, Tag, HelpCircle, Check, BookOpen, Users, Calendar, SlidersHorizontal, Search, ChevronDown, ChevronUp } from "lucide-react";
+import { Plus, Play, User, Home, Tag, HelpCircle, Check, BookOpen, Users, Calendar, SlidersHorizontal } from "lucide-react";
 import { Outlet, Seller, Operator, ScanRecord } from "../types";
 import { dbService, getTodayLocalDateString } from "../utils/db";
 import { Config, CONFIG_KEYS } from "../utils/config";
@@ -40,15 +40,17 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   const [selectedSeller, setSelectedSeller] = useState("");
   const [selectedOperator, setSelectedOperator] = useState("");
   
-  // Custom Seller Dropdown State
-  const [showSellerDropdown, setShowSellerDropdown] = useState(false);
-  const [sellerSearchQuery, setSellerSearchQuery] = useState("");
-
   // Add custom seller modal/state
   const [showAddSeller, setShowAddSeller] = useState(false);
-  const [newSellerName, setNewSellerName] = useState("");
+  const [newGudangName, setNewGudangName] = useState("");
+  const [newAkunSeller, setNewAkunSeller] = useState("");
+  const [newNoHp, setNewNoHp] = useState("");
+  const [newAlamat, setNewAlamat] = useState("");
+  const [isSavingSeller, setIsSavingSeller] = useState(false);
   const [sellerError, setSellerError] = useState("");
   const [sellerSuccess, setSellerSuccess] = useState(false);
+
+  const groupedActiveSellers = React.useMemo(() => groupActiveSellers(sellers), [sellers]);
 
   // Show Google Apps Script installation instructions helper
   const [showScriptDetails, setShowScriptDetails] = useState(false);
@@ -109,34 +111,47 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     setSelectedOperator(prevOperator);
   }, []); // Only run once on mount!
 
-  const handleCreateSeller = (e: React.FormEvent) => {
+  const handleCreateSeller = async (e: React.FormEvent) => {
     e.preventDefault();
     setSellerError("");
     setSellerSuccess(false);
 
-    const name = newSellerName.trim();
-    if (!name) {
-      setSellerError("Nama seller tidak boleh kosong.");
+    const akun = newAkunSeller.trim();
+    const noHp = newNoHp.trim();
+    if (!akun) {
+      setSellerError("Akun Seller wajib diisi.");
+      return;
+    }
+    if (!noHp) {
+      setSellerError("No HP wajib diisi.");
       return;
     }
 
-    const added = true; SellerService.create({ kodeSeller: "KS-" + Date.now(), nama: name, statusAktif: "ACTIVE" });
-    if (added) {
-      // Reload list
-      const updatedSellers = SellerService.getAll();
-      setSellers(updatedSellers);
-      
-      // Select the newly added seller automatically
-      setSelectedSeller(name);
-      
-      setNewSellerName("");
+    setIsSavingSeller(true);
+    try {
+      const created = await SellerService.create({
+        kodeSeller: "KS-" + Date.now(),
+        NamaSeller: newGudangName.trim(),
+        AkunSeller: akun,
+        NoHP: noHp,
+        Alamat: newAlamat.trim(),
+        statusAktif: "ACTIVE"
+      });
+      setSellers(SellerService.getAll());
+      setSelectedSeller(created.AkunSeller);
+      setNewGudangName("");
+      setNewAkunSeller("");
+      setNewNoHp("");
+      setNewAlamat("");
       setSellerSuccess(true);
       setTimeout(() => {
         setShowAddSeller(false);
         setSellerSuccess(false);
       }, 1000);
-    } else {
-      setSellerError("Seller sudah terdaftar atau tidak valid.");
+    } catch (err: any) {
+      setSellerError(err?.message || "Seller sudah terdaftar atau tidak valid.");
+    } finally {
+      setIsSavingSeller(false);
     }
   };
 
@@ -260,21 +275,48 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 id="add-seller-form"
               >
                 <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">INPUT SELLER BARU</div>
-                <div className="flex space-x-2">
+                <input
+                  type="text"
+                  value={newGudangName}
+                  onChange={(e) => setNewGudangName(e.target.value)}
+                  placeholder="Nama Seller / Gudang (Opsional, misal: Youshu Group)"
+                  className="w-full bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-red-500"
+                  id="new-seller-gudang-input"
+                />
+                <input
+                  type="text"
+                  value={newAkunSeller}
+                  onChange={(e) => setNewAkunSeller(e.target.value)}
+                  placeholder="Akun Seller * (Wajib & unik, misal: Youshu shop)"
+                  className="w-full bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-red-500"
+                  id="new-seller-name-input"
+                  autoFocus
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="tel"
+                    value={newNoHp}
+                    onChange={(e) => setNewNoHp(e.target.value)}
+                    placeholder="No HP * (Wajib)"
+                    className="w-full bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-red-500"
+                    id="new-seller-hp-input"
+                  />
                   <input
                     type="text"
-                    value={newSellerName}
-                    onChange={(e) => setNewSellerName(e.target.value)}
-                    placeholder="Contoh: Skincare Shandy"
-                    className="flex-grow bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-red-500"
-                    id="new-seller-name-input"
-                    autoFocus
+                    value={newAlamat}
+                    onChange={(e) => setNewAlamat(e.target.value)}
+                    placeholder="Alamat (Opsional)"
+                    className="w-full bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-red-500"
+                    id="new-seller-alamat-input"
                   />
+                </div>
+                <div className="flex justify-end">
                   <button
                     type="submit"
-                    className="bg-red-600 hover:bg-red-750 text-white rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+                    disabled={isSavingSeller}
+                    className="bg-red-600 hover:bg-red-750 disabled:opacity-50 text-white rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
                   >
-                    Simpan
+                    {isSavingSeller ? "Menyimpan..." : "Simpan"}
                   </button>
                 </div>
                 {sellerError && <p className="text-[10px] text-red-500 font-mono">{sellerError}</p>}
@@ -286,77 +328,26 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
               </form>
             )}
 
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setShowSellerDropdown(!showSellerDropdown)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-slate-800 text-sm focus:outline-none focus:border-red-600 focus:bg-white transition-all font-medium flex justify-between items-center"
-                id="seller-dropdown-btn"
-              >
-                <span className="truncate">{selectedSeller || "--- Pilih Seller ---"}</span>
-                {showSellerDropdown ? <ChevronUp className="h-4 w-4 text-slate-400" /> : <ChevronDown className="h-4 w-4 text-slate-400" />}
-              </button>
-
-              {showSellerDropdown && (
-                <>
-                  <div 
-                    className="fixed inset-0 z-40" 
-                    onClick={() => setShowSellerDropdown(false)}
-                  />
-                  <div className="absolute z-50 mt-1 w-full bg-white border border-slate-200 rounded-xl shadow-lg max-h-[350px] flex flex-col">
-                    <div className="p-2 border-b border-slate-100 flex items-center bg-slate-50 relative z-50 rounded-t-xl">
-                    <Search className="h-4 w-4 text-slate-400 ml-2 mr-2 flex-shrink-0" />
-                    <input
-                      type="text"
-                      className="w-full text-sm text-slate-800 placeholder:text-slate-400 outline-none bg-transparent py-1.5"
-                      placeholder="Cari seller..."
-                      value={sellerSearchQuery}
-                      onChange={(e) => setSellerSearchQuery(e.target.value)}
-                      autoFocus
-                    />
-                  </div>
-                  <div className="overflow-y-auto overflow-x-hidden flex-grow rounded-b-xl">
-                    {(() => {
-                      const query = (sellerSearchQuery || "").trim().toLowerCase();
-                      const filteredSellers = sellers.filter(s => {
-                        if (!query) return true;
-                        const name = (s?.nama || "").trim().toLowerCase();
-                        const code = (s?.kodeSeller || "").trim().toLowerCase();
-                        return name.includes(query) || code.includes(query);
-                      });
-
-                      if (filteredSellers.length === 0) {
-                        return (
-                          <div className="px-4 py-4 text-sm text-slate-500 text-center">
-                            Seller tidak ditemukan
-                          </div>
-                        );
-                      }
-
-                      return filteredSellers.map((s, idx) => (
-                        <div
-                          key={s.id || `sel-opt-${idx}-${s.nama}`}
-                          className={`px-4 py-2.5 text-sm cursor-pointer hover:bg-red-50 hover:text-red-700 transition-colors border-b border-slate-50 last:border-b-0 ${selectedSeller === s.nama ? 'bg-red-50 text-red-700 font-semibold' : 'text-slate-700'}`}
-                          onClick={() => {
-                            setSelectedSeller(s.nama);
-                            setShowSellerDropdown(false);
-                            setSellerSearchQuery("");
-                          }}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="font-medium">{s.nama}</span>
-                            {s.kodeSeller && !s.kodeSeller.startsWith("KS-") && (
-                              <span className="text-[10px] text-slate-400 font-mono">{s.kodeSeller}</span>
-                            )}
-                          </div>
-                        </div>
-                      ));
-                    })()}
-                  </div>
-                </div>
-                </>
-              )}
-            </div>
+            <select
+              value={sellers.find(s => s.AkunSeller === selectedSeller && (s.statusAktif || 'ACTIVE').toUpperCase() === 'ACTIVE')?.id || ""}
+              onChange={(e) => {
+                const picked = sellers.find(s => s.id === e.target.value);
+                setSelectedSeller(picked ? picked.AkunSeller : "");
+              }}
+              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-slate-800 text-sm focus:outline-none focus:border-red-600 focus:bg-white transition-all font-medium"
+              id="seller-dropdown-btn"
+            >
+              <option value="">--- Pilih Seller ---</option>
+              {groupedActiveSellers.map(([groupLabel, items]) => (
+                <optgroup key={`grp-${groupLabel}`} label={groupLabel}>
+                  {items.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.AkunSeller}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
           </div>
 
           {/* Operator Selection */}

@@ -1721,46 +1721,19 @@ export class DatabaseService {
 
         let fetchedSellers: Seller[] = [];
         if (data.sellers && Array.isArray(data.sellers)) {
-          fetchedSellers = data.sellers.map((item: any, idx: number) => {
-            if (typeof item === 'string') {
-              return {
-                id: `SEL_PULL_${idx}_${item.replace(/[^A-Z0-9]/ig, '')}`,
-                kodeSeller: `KS-${item.replace(/[^A-Z0-9]/ig, '') || idx}`,
-                nama: item.trim(),
-                statusAktif: 'ACTIVE' as const,
-                syncStatus: 'SYNCED' as const
-              };
-            } else if (item && typeof item === 'object') {
-              const nama = item.NamaSeller || item.nama || item.Nama || item.SellerName || item.Nama_Seller || '';
-              const kodeSeller = item.kodeSeller || item.KodeSeller || item.kode || `KS-${nama.replace(/[^A-Z0-9]/ig, '') || idx}`;
-              const id = item.id || item.ID || `SEL_PULL_${idx}_${nama.replace(/[^A-Z0-9]/ig, '')}`;
-              return {
-                id: id,
-                kodeSeller: kodeSeller,
-                nama: nama.trim(),
-                statusAktif: item.statusAktif || item.StatusAktif || 'ACTIVE',
-                kategoriProduk: item.kategoriProduk || item.KategoriProduk,
-                noHp: item.noHp || item.NoHp || item.no_hp || item.No_HP,
-                alamat: item.alamat || item.Alamat,
-                gps: item.gps || item.GPS,
-                targetHarian: Number(item.targetHarian || item.TargetHarian) || 0,
-                catatan: item.catatan || item.Catatan,
-                updatedAt: item.updatedAt || item.UpdatedAt,
-                createdAt: item.createdAt || item.CreatedAt,
-                syncStatus: 'SYNCED' as const
-              };
-            }
-            return null;
-          }).filter(Boolean) as Seller[];
-        }
-
-        Config.set(CONFIG_KEYS.OPERATORS, JSON.stringify(fetchedOperators));
-        Config.set(CONFIG_KEYS.OUTLETS, JSON.stringify(fetchedOutlets));
-        if (fetchedSellers.length > 0) {
-          Config.set(CONFIG_KEYS.SELLERS, JSON.stringify(fetchedSellers));
-          import("./sellerService").then(({ SellerService }) => {
+          const { SellerService } = await import("./sellerService");
+          fetchedSellers = data.sellers
+            .map((item: any, idx: number) => SellerService.normalizeSeller(item, idx, "SEL_PULL"))
+            .filter(Boolean) as Seller[];
+          Config.set(CONFIG_KEYS.OPERATORS, JSON.stringify(fetchedOperators));
+          Config.set(CONFIG_KEYS.OUTLETS, JSON.stringify(fetchedOutlets));
+          if (fetchedSellers.length > 0) {
+            Config.set(CONFIG_KEYS.SELLERS, JSON.stringify(fetchedSellers));
             SellerService.setSellers(fetchedSellers);
-          });
+          }
+        } else {
+          Config.set(CONFIG_KEYS.OPERATORS, JSON.stringify(fetchedOperators));
+          Config.set(CONFIG_KEYS.OUTLETS, JSON.stringify(fetchedOutlets));
         }
         return { success: true };
       }

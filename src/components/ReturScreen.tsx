@@ -42,7 +42,7 @@ import {
   Seller
 } from "../types";
 import { dbService, getDirectDriveImageUrl, getTodayLocalDateString, ReturSesi, getReturSesi, setReturSesi } from "../utils/db";
-import { SellerService } from "../utils/sellerService";
+import { SellerService, groupActiveSellers } from "../utils/sellerService";
 import { Html5Qrcode } from "html5-qrcode";
 import { toast } from "sonner";
 
@@ -142,8 +142,7 @@ export const ReturScreen: React.FC<ReturScreenProps> = ({
   const [pickupNotFoundHint, setPickupNotFoundHint] = useState(false);
   const [isManualSeller, setIsManualSeller] = useState(false);
   const [manualSellerText, setManualSellerText] = useState("");
-  const [showTerimaSellerDropdown, setShowTerimaSellerDropdown] = useState(false);
-  const [terimaSellerSearchQuery, setTerimaSellerSearchQuery] = useState("");
+  const groupedActiveSellers = React.useMemo(() => groupActiveSellers(sellers), [sellers]);
 
   // ==========================================
   // TAB 2: FORM SERAHKAN
@@ -265,10 +264,10 @@ export const ReturScreen: React.FC<ReturScreenProps> = ({
       setAutofillBadge({ found: true, tanggal: res.record.Tanggal, seller: sName });
       setIsSellerAutoFilled(true);
       setPickupNotFoundHint(false);
-      const matched = sellers.find(s => s.nama.trim().toLowerCase() === sName.toLowerCase());
+      const matched = sellers.find(s => s.AkunSeller.trim().toLowerCase() === sName.toLowerCase());
       if (matched) {
-        setTerimaSellerId(matched.id || matched.kodeSeller || "SELLER-" + matched.nama);
-        setTerimaSellerName(matched.nama);
+        setTerimaSellerId(matched.id || matched.kodeSeller || "SELLER-" + matched.AkunSeller);
+        setTerimaSellerName(matched.AkunSeller);
         setIsManualSeller(false);
         setManualSellerText("");
       } else {
@@ -1384,126 +1383,40 @@ export const ReturScreen: React.FC<ReturScreenProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setShowTerimaSellerDropdown((prev) => !prev)}
-                    className={`w-full bg-slate-50 border rounded-xl px-3.5 py-2.5 text-sm font-medium flex justify-between items-center transition-all ${
-                      !terimaSellerId
-                        ? "border-slate-300 text-slate-500"
-                        : "border-slate-200 text-slate-800 focus:border-red-600"
-                    } hover:bg-slate-100/70`}
-                  >
-                    <span className="truncate">
-                      {terimaSellerName || "-- Pilih Seller --"}
-                    </span>
-                    {showTerimaSellerDropdown ? (
-                      <ChevronUp className="h-4 w-4 text-slate-400 shrink-0 ml-2" />
-                    ) : (
-                      <ChevronDown className="h-4 w-4 text-slate-400 shrink-0 ml-2" />
-                    )}
-                  </button>
-
-                  {showTerimaSellerDropdown && (
-                    <>
-                      <div
-                        className="fixed inset-0 z-40"
-                        onClick={() => {
-                          setShowTerimaSellerDropdown(false);
-                          setTerimaSellerSearchQuery("");
-                        }}
-                      />
-                      <div className="absolute z-50 mt-1 w-full bg-white border border-slate-200 rounded-xl shadow-xl max-h-[320px] flex flex-col">
-                        {/* Search Input Box */}
-                        <div className="p-2 border-b border-slate-100 flex items-center bg-slate-50 rounded-t-xl">
-                          <Search className="h-4 w-4 text-slate-400 ml-1.5 mr-2 shrink-0" />
-                          <input
-                            type="text"
-                            className="w-full text-xs text-slate-800 placeholder:text-slate-400 outline-none bg-transparent py-1 font-medium"
-                            placeholder="Cari nama seller..."
-                            value={terimaSellerSearchQuery}
-                            onChange={(e) => setTerimaSellerSearchQuery(e.target.value)}
-                            autoFocus
-                          />
-                          {terimaSellerSearchQuery && (
-                            <button
-                              type="button"
-                              onClick={() => setTerimaSellerSearchQuery("")}
-                              className="p-1 text-slate-400 hover:text-slate-600"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-
-                        {/* Nilai default -- Pilih Seller -- (tidak bisa dipilih) */}
-                        <div className="px-3.5 py-2 text-xs font-semibold text-slate-400 bg-slate-50/50 border-b border-slate-100 cursor-not-allowed select-none">
-                          -- Pilih Seller --
-                        </div>
-
-                        {/* Filtered list of sellers */}
-                        <div className="overflow-y-auto overflow-x-hidden flex-grow divide-y divide-slate-50">
-                          {(() => {
-                            const q = terimaSellerSearchQuery.trim().toLowerCase();
-                            const filtered = sellers.filter((s) => {
-                              if (!q) return true;
-                              return (s?.nama || "").toLowerCase().includes(q);
-                            });
-
-                            if (filtered.length === 0) {
-                              return (
-                                <div className="px-4 py-3 text-xs text-slate-500 text-center">
-                                  Seller "{terimaSellerSearchQuery}" tidak ditemukan
-                                </div>
-                              );
-                            }
-
-                            return filtered.map((s, idx) => {
-                              const selVal = s.id || s.nama;
-                              const isSelected = terimaSellerId === selVal || terimaSellerName === s.nama;
-                              return (
-                                <div
-                                  key={`terima-sel-${idx}-${selVal}`}
-                                  className={`px-3.5 py-2 text-xs cursor-pointer transition-colors ${
-                                    isSelected
-                                      ? "bg-red-50 text-red-700 font-bold"
-                                      : "text-slate-700 hover:bg-slate-100"
-                                  }`}
-                                  onClick={() => {
-                                    setIsSellerAutoFilled(false);
-                                    setAutofillBadge(null);
-                                    setPickupNotFoundHint(false);
-                                    setTerimaSellerId(selVal);
-                                    setTerimaSellerName(s.nama);
-                                    setShowTerimaSellerDropdown(false);
-                                    setTerimaSellerSearchQuery("");
-                                  }}
-                                >
-                                  {s.nama}
-                                </div>
-                              );
-                            });
-                          })()}
-                        </div>
-
-                        {/* Opsi Ketik Manual */}
-                        <div
-                          className="p-2.5 border-t border-slate-100 bg-slate-50 rounded-b-xl text-xs text-blue-600 hover:text-blue-800 font-bold cursor-pointer text-center hover:bg-blue-50 transition-colors"
-                          onClick={() => {
-                            setIsManualSeller(true);
-                            setManualSellerText("");
-                            setTerimaSellerId("");
-                            setTerimaSellerName("");
-                            setShowTerimaSellerDropdown(false);
-                            setTerimaSellerSearchQuery("");
-                          }}
-                        >
-                          + Ketik Nama Toko / Seller Manual...
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </div>
+                <select
+                  value={terimaSellerId}
+                  onChange={(e) => {
+                    const selVal = e.target.value;
+                    if (selVal === "__MANUAL__") {
+                      setIsManualSeller(true);
+                      setManualSellerText("");
+                      setTerimaSellerId("");
+                      setTerimaSellerName("");
+                      return;
+                    }
+                    setIsSellerAutoFilled(false);
+                    setAutofillBadge(null);
+                    setPickupNotFoundHint(false);
+                    const s = sellers.find(x => x.id === selVal || x.kodeSeller === selVal || x.AkunSeller === selVal);
+                    setTerimaSellerId(selVal);
+                    setTerimaSellerName(s ? s.AkunSeller : selVal);
+                  }}
+                  className={`w-full bg-slate-50 border rounded-xl px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:border-red-600 focus:bg-white transition-all ${
+                    !terimaSellerId ? "border-slate-300 text-slate-500" : "border-slate-200 text-slate-800"
+                  }`}
+                >
+                  <option value="">-- Pilih Seller --</option>
+                  {groupedActiveSellers.map(([groupLabel, items]) => (
+                    <optgroup key={`terima-grp-${groupLabel}`} label={groupLabel}>
+                      {items.map((s) => (
+                        <option key={`terima-sel-${s.id}`} value={s.id}>
+                          {s.AkunSeller}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                  <option value="__MANUAL__">+ Ketik Nama Toko / Seller Manual...</option>
+                </select>
               )}
             </div>
 
@@ -1677,17 +1590,21 @@ export const ReturScreen: React.FC<ReturScreenProps> = ({
               onChange={(e) => {
                 const selId = e.target.value;
                 setSerahSellerId(selId);
-                const s = sellers.find(x => x.id === selId || x.kodeSeller === selId || x.nama === selId);
-                setSerahSellerName(s ? s.nama : selId);
+                const s = sellers.find(x => x.id === selId || x.kodeSeller === selId || x.AkunSeller === selId);
+                setSerahSellerName(s ? s.AkunSeller : selId);
                 setSerahSelectedResis([]); // reset selections on seller switch
               }}
               className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm font-medium text-slate-800 focus:outline-none focus:border-red-600 focus:bg-white"
             >
               <option value="">-- Pilih Seller Penerima Paket --</option>
-              {sellers.map((s, idx) => (
-                <option key={`serah-sel-${idx}-${s.id || s.nama}`} value={s.id || s.nama}>
-                  {s.nama}
-                </option>
+              {groupedActiveSellers.map(([groupLabel, items]) => (
+                <optgroup key={`serah-grp-${groupLabel}`} label={groupLabel}>
+                  {items.map((s) => (
+                    <option key={`serah-sel-${s.id}`} value={s.id}>
+                      {s.AkunSeller}
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           </div>
@@ -2495,10 +2412,14 @@ export const ReturScreen: React.FC<ReturScreenProps> = ({
                 className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-800 focus:outline-none focus:border-red-600 focus:bg-white"
               >
                 <option value="ALL">Semua Seller</option>
-                {sellers.map((s, idx) => (
-                  <option key={`flt-sel-${idx}-${s.id || s.nama}`} value={s.id || s.nama}>
-                    {s.nama}
-                  </option>
+                {groupedActiveSellers.map(([groupLabel, items]) => (
+                  <optgroup key={`flt-grp-${groupLabel}`} label={groupLabel}>
+                    {items.map((s) => (
+                      <option key={`flt-sel-${s.id}`} value={s.id}>
+                        {s.AkunSeller}
+                      </option>
+                    ))}
+                  </optgroup>
                 ))}
               </select>
             </div>

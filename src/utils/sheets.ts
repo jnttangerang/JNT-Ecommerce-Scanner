@@ -259,7 +259,7 @@ export async function directGetMasters(spreadsheetId: string, accessToken: strin
 
   const getSheetDataWithAlts = async (sheetNames: string[], isSeller = false) => {
     for (const name of sheetNames) {
-      const range = isSeller ? 'A2:K' : 'A2:A';
+      const range = isSeller ? 'A1:N' : 'A2:A';
       const res = await fetchWithAuth(
         `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/'${encodeURIComponent(name)}'!${range}`,
         { method: 'GET' },
@@ -269,25 +269,28 @@ export async function directGetMasters(spreadsheetId: string, accessToken: strin
         const data = await res.json();
         
         if (isSeller) {
-          const vals = (data.values || []).map((r: any) => {
-            // A=0: ID, B=1: Kode, C=2: Nama, etc.
-            const rawNama = (r[2] || r[1] || r[0] || "").toString().trim();
-            if (!rawNama) return null;
-            const lower = rawNama.toLowerCase();
-            if (lower === "nama" || lower === "nama seller" || lower === "nama_seller" || lower === "id" || lower === "kode" || lower === "kode seller") {
-              return null;
-            }
+          const rows = data.values || [];
+          const headerRow = (rows[0] || []).map((h: any) => String(h || "").toLowerCase().replace(/[\s_]+/g, ""));
+          const hasAkunHeader = headerRow.includes("akunseller");
+          const dataRows = headerRow.some((h: string) => h === "id" || h.includes("seller")) ? rows.slice(1) : rows;
+          const vals = dataRows.map((r: any, idx: number) => {
+            const akun = (hasAkunHeader ? r[3] : (r[2] || r[1] || r[0]) || "").toString().trim();
+            if (!akun) return null;
+            const slug = akun.replace(/[^A-Z0-9]/ig, '') || String(idx);
+            const colOffset = hasAkunHeader ? 1 : 0;
             return {
-              id: r[0] || `SEL_${rawNama.replace(/[^A-Z0-9]/ig, '')}`,
-              kodeSeller: r[1] || `KS-${rawNama.replace(/[^A-Z0-9]/ig, '')}`,
-              nama: rawNama,
-              kategoriProduk: r[3] || "",
-              adminSeller: r[4] || "",
-              noHp: r[5] || "",
-              alamat: r[6] || "",
-              gps: r[7] || "",
-              radius: r[8] || "",
-              targetHarian: r[10] || ""
+              id: r[0] || `SEL_${slug}`,
+              kodeSeller: r[1] || `KS-${slug}`,
+              NamaSeller: hasAkunHeader ? (r[2] || "").toString().trim() : "",
+              AkunSeller: akun,
+              kategoriProduk: r[3 + colOffset] || "",
+              adminSeller: r[4 + colOffset] || "",
+              NoHP: (r[5 + colOffset] || "").toString().trim(),
+              Alamat: (r[6 + colOffset] || "").toString().trim(),
+              gps: r[7 + colOffset] || "",
+              radius: r[8 + colOffset] || "",
+              targetHarian: Number(r[10 + colOffset]) || 0,
+              statusAktif: (r[11 + colOffset] || "ACTIVE").toString().trim().toUpperCase() === "INACTIVE" ? "INACTIVE" : "ACTIVE"
             };
           }).filter(Boolean);
           if (vals.length > 0) return vals;

@@ -1,6 +1,24 @@
 import { Seller } from '../types';
-import { fetchWithAuth } from './sheets';
 import { dbService } from './db';
+
+// ponytail: kelompokkan seller ACTIVE per NamaSeller (Gudang); legacy tanpa Gudang fallback ke AkunSeller agar tidak masuk grup "Unknown".
+export function groupActiveSellers(sellers: Seller[]): [string, Seller[]][] {
+  const groups = new Map<string, Seller[]>();
+  (sellers || []).forEach((s) => {
+    if (!s || !s.AkunSeller?.trim()) return;
+    if ((s.statusAktif || 'ACTIVE').toString().trim().toUpperCase() !== 'ACTIVE') return;
+    const groupLabel = (s.NamaSeller || '').trim() || s.AkunSeller.trim();
+    const list = groups.get(groupLabel) || [];
+    list.push(s);
+    groups.set(groupLabel, list);
+  });
+  return Array.from(groups.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([label, list]) => [
+      label,
+      list.sort((a, b) => a.AkunSeller.localeCompare(b.AkunSeller)),
+    ]);
+}
 
 class SellerServiceManager {
   private cache: Seller[] = [];
@@ -11,44 +29,77 @@ class SellerServiceManager {
     this.loadCache();
   }
 
+  normalizeSeller(item: any, idx = 0, idPrefix = 'SEL_RAW'): Seller | null {
+    if (!item) return null;
+    if (typeof item === 'string') {
+      const clean = item.trim();
+      if (!clean) return null;
+      const slug = clean.replace(/[^A-Z0-9]/ig, '') || String(idx);
+      return {
+        id: `${idPrefix}_${idx}_${slug}`,
+        kodeSeller: `KS-${slug}`,
+        NamaSeller: '',
+        AkunSeller: clean,
+        NoHP: '',
+        Alamat: '',
+        statusAktif: 'ACTIVE',
+        syncStatus: 'SYNCED',
+      };
+    }
+    if (typeof item === 'object') {
+      const hasExplicitAkun = item.AkunSeller !== undefined || item.akunSeller !== undefined || item.akun_seller !== undefined;
+      const rawAkun = hasExplicitAkun
+        ? (item.AkunSeller ?? item.akunSeller ?? item.akun_seller ?? '')
+        : (item.NamaSeller ?? item.nama ?? item.Nama ?? item.SellerName ?? item.Nama_Seller ?? item.seller ?? '');
+      const AkunSeller = String(rawAkun || '').trim();
+      if (!AkunSeller) return null;
+      const lowerAkun = AkunSeller.toLowerCase();
+      if (['nama', 'nama seller', 'nama_seller', 'akun seller', 'akunseller', 'seller', 'id', 'kode'].includes(lowerAkun)) {
+        return null;
+      }
+
+      // ponytail: row lama hanya punya NamaSeller (toko); treat as AkunSeller dan biarkan Gudang kosong.
+      const NamaSeller = hasExplicitAkun
+        ? String(item.NamaSeller ?? item.namaSeller ?? item.nama_seller ?? '').trim()
+        : '';
+      const slug = AkunSeller.replace(/[^A-Z0-9]/ig, '') || String(idx);
+      const kodeSeller = String(item.kodeSeller || item.KodeSeller || item.kode || `KS-${slug}`).trim();
+      const id = String(item.id || item.ID || `${idPrefix}_${idx}_${slug}`).trim();
+      const rawStatus = String(item.statusAktif || item.StatusAktif || item.Status || item.status || 'ACTIVE').trim().toUpperCase();
+
+      return {
+        id,
+        kodeSeller,
+        NamaSeller,
+        AkunSeller,
+        NoHP: String(item.NoHP ?? item.noHp ?? item.NoHp ?? item.no_hp ?? item.No_HP ?? '').trim(),
+        Alamat: String(item.Alamat ?? item.alamat ?? '').trim(),
+        kategoriProduk: item.kategoriProduk || item.KategoriProduk || item.Kategori || '',
+        adminSeller: item.adminSeller || item.AdminSeller || '',
+        gps: item.gps || item.GPS || '',
+        radius: item.radius || item.Radius || '',
+        pickupTime: item.pickupTime || item.PickupTime || '',
+        statusAktif: rawStatus === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE',
+        targetHarian: Number(item.targetHarian || item.TargetHarian) || 0,
+        catatan: item.catatan || item.Catatan || '',
+        updatedAt: item.updatedAt || item.UpdatedAt || '',
+        createdAt: item.createdAt || item.CreatedAt || '',
+        syncStatus: item.syncStatus === 'PENDING' || item.syncStatus === 'ERROR' ? item.syncStatus : 'SYNCED',
+      };
+    }
+    return null;
+  }
+
   parseSellersFromRaw(raw: string): Seller[] {
     try {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
-        return parsed.map((item: any, idx: number) => {
-          if (typeof item === 'string') {
-            return {
-              id: `SEL_RAW_${idx}_${item.replace(/[^A-Z0-9]/ig, '')}`,
-              kodeSeller: `KS-${item.replace(/[^A-Z0-9]/ig, '') || idx}`,
-              nama: item.trim(),
-              statusAktif: 'ACTIVE' as const,
-              syncStatus: 'SYNCED' as const
-            };
-          } else if (item && typeof item === 'object') {
-            const nama = item.NamaSeller || item.nama || item.Nama || item.SellerName || item.Nama_Seller || '';
-            const kodeSeller = item.kodeSeller || item.KodeSeller || item.kode || `KS-${nama.replace(/[^A-Z0-9]/ig, '') || idx}`;
-            const id = item.id || item.ID || `SEL_RAW_${idx}_${nama.replace(/[^A-Z0-9]/ig, '')}`;
-            return {
-              id: id,
-              kodeSeller: kodeSeller,
-              nama: nama.trim(),
-              statusAktif: item.statusAktif || item.StatusAktif || 'ACTIVE',
-              kategoriProduk: item.kategoriProduk || item.KategoriProduk,
-              noHp: item.noHp || item.NoHp || item.no_hp || item.No_HP,
-              alamat: item.alamat || item.Alamat,
-              gps: item.gps || item.GPS,
-              targetHarian: Number(item.targetHarian || item.TargetHarian) || 0,
-              catatan: item.catatan || item.Catatan,
-              updatedAt: item.updatedAt || item.UpdatedAt,
-              createdAt: item.createdAt || item.CreatedAt,
-              syncStatus: 'SYNCED' as const
-            };
-          }
-          return null;
-        }).filter(Boolean) as Seller[];
+        return parsed
+          .map((item, idx) => this.normalizeSeller(item, idx, 'SEL_RAW'))
+          .filter(Boolean) as Seller[];
       }
     } catch (e) {
-      console.warn("Failed to parse raw sellers:", e);
+      console.warn('Failed to parse raw sellers:', e);
     }
     return [];
   }
@@ -57,11 +108,11 @@ class SellerServiceManager {
     try {
       const raw = localStorage.getItem(this.CACHE_KEY);
       if (raw) {
-        this.cache = JSON.parse(raw);
+        this.cache = this.parseSellersFromRaw(raw);
       } else {
         this.cache = [];
       }
-    } catch (e) {
+    } catch {
       this.cache = [];
     }
 
@@ -78,44 +129,39 @@ class SellerServiceManager {
     try {
       localStorage.setItem(this.CACHE_KEY, JSON.stringify(this.cache));
     } catch (e) {
-      console.warn("Could not save seller cache to localStorage:", e);
+      console.warn('Could not save seller cache to localStorage:', e);
     }
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent("jt_sellers_updated", { detail: this.cache }));
-      window.dispatchEvent(new Event("jt_db_updated"));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('jt_sellers_updated', { detail: this.cache }));
+      window.dispatchEvent(new Event('jt_db_updated'));
     }
   }
 
   setSellers(sellers: Seller[]) {
-    // Upsert/merge incoming sellers into existing cache instead of wiping out MASTER_SELLER data
     const uniqueSellers = new Map<string, Seller>();
 
-    // 1. Preserve existing cache first (especially enriched records from MASTER_SELLER)
-    this.cache.forEach(s => {
-      if (s && s.nama && s.nama.trim()) {
-        uniqueSellers.set(s.nama.trim().toLowerCase(), s);
-      }
+    this.cache.forEach((s, idx) => {
+      const norm = this.normalizeSeller(s, idx);
+      if (norm) uniqueSellers.set(norm.AkunSeller.toLowerCase(), norm);
     });
 
-    // 2. Merge incoming sellers
-    sellers.forEach(s => {
-      if (s && s.nama && s.nama.trim()) {
-        const key = s.nama.trim().toLowerCase();
-        const existing = uniqueSellers.get(key);
-        if (existing) {
-          uniqueSellers.set(key, {
-            ...s,
-            ...existing,
-            nama: s.nama.trim(),
-            statusAktif: existing.statusAktif || s.statusAktif || 'ACTIVE',
-            syncStatus: existing.syncStatus || s.syncStatus || 'SYNCED'
-          });
-        } else {
-          uniqueSellers.set(key, {
-            ...s,
-            nama: s.nama.trim()
-          });
-        }
+    (sellers || []).forEach((s, idx) => {
+      const norm = this.normalizeSeller(s, idx);
+      if (!norm) return;
+      const key = norm.AkunSeller.toLowerCase();
+      const existing = uniqueSellers.get(key);
+      if (existing) {
+        uniqueSellers.set(key, {
+          ...existing,
+          ...norm,
+          NamaSeller: norm.NamaSeller || existing.NamaSeller,
+          NoHP: norm.NoHP || existing.NoHP,
+          Alamat: norm.Alamat || existing.Alamat,
+          statusAktif: norm.statusAktif || existing.statusAktif || 'ACTIVE',
+          syncStatus: existing.syncStatus === 'PENDING' ? 'PENDING' : (norm.syncStatus || 'SYNCED'),
+        });
+      } else {
+        uniqueSellers.set(key, norm);
       }
     });
 
@@ -127,71 +173,85 @@ class SellerServiceManager {
     if (this.cache.length === 0) {
       this.loadCache();
     }
-    // Deduplicate and filter out any empty entries
     const unique = new Map<string, Seller>();
-    this.cache.forEach(s => {
-      if (s && s.nama && s.nama.trim()) {
-        const cleanName = s.nama.trim();
-        const key = cleanName.toLowerCase();
-        if (!unique.has(key)) {
-          unique.set(key, {
-            ...s,
-            nama: cleanName
-          });
-        }
+    this.cache.forEach((s, idx) => {
+      const norm = this.normalizeSeller(s, idx);
+      if (norm) {
+        const key = norm.AkunSeller.toLowerCase();
+        if (!unique.has(key)) unique.set(key, norm);
       }
     });
     return Array.from(unique.values());
   }
 
   getById(id: string): Seller | undefined {
-    return this.cache.find(s => s.id === id);
+    return this.getAll().find((s) => s.id === id);
   }
 
   search(query: string): Seller[] {
-    const q = (query || "").trim().toLowerCase();
+    const q = (query || '').trim().toLowerCase();
     const all = this.getAll();
     if (!q) return all;
-    return all.filter(s => {
-      const name = (s.nama || "").toLowerCase();
-      const code = (s.kodeSeller || "").toLowerCase();
-      return name.includes(q) || code.includes(q);
-    });
+    return all.filter((s) =>
+      s.AkunSeller.toLowerCase().includes(q) ||
+      (s.NamaSeller || '').toLowerCase().includes(q) ||
+      (s.kodeSeller || '').toLowerCase().includes(q)
+    );
   }
 
   async create(seller: Omit<Seller, 'id'>, accessToken?: string) {
+    const cleanAkun = (seller.AkunSeller || '').trim();
+    const cleanGudang = (seller.NamaSeller || '').trim();
+    const cleanHp = (seller.NoHP || '').trim();
+    const cleanAlamat = (seller.Alamat || '').trim();
+
+    if (!cleanAkun || !seller.kodeSeller) {
+      throw new Error('Akun Seller wajib diisi');
+    }
+    if (this.cache.some((s) => (s.AkunSeller || '').trim().toLowerCase() === cleanAkun.toLowerCase())) {
+      throw new Error(`Akun Seller "${cleanAkun}" sudah terdaftar`);
+    }
+    if (this.cache.some((s) => s.kodeSeller === seller.kodeSeller)) {
+      throw new Error('Kode Seller sudah ada');
+    }
+
     const newSeller: Seller = {
       ...seller,
+      NamaSeller: cleanGudang,
+      AkunSeller: cleanAkun,
+      NoHP: cleanHp,
+      Alamat: cleanAlamat,
       id: `SEL_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      statusAktif: seller.statusAktif || 'ACTIVE',
       syncStatus: 'PENDING',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
-    
-    // Validations
-    if (!newSeller.nama || !newSeller.kodeSeller) {
-      throw new Error("Nama and Kode Seller are required");
-    }
-    if (this.cache.some(s => s.kodeSeller === newSeller.kodeSeller)) {
-      throw new Error("Kode Seller already exists");
-    }
 
     this.cache.push(newSeller);
     this.saveCache();
-    
-    if (accessToken) {
-      await this.sync(accessToken);
+
+    // ponytail: langsung sync ke cloud agar seller baru tidak hilang keesokan harinya saat auto-pull.
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      void this.sync(accessToken);
     }
     return newSeller;
   }
 
   async update(id: string, updates: Partial<Seller>, accessToken?: string) {
-    const idx = this.cache.findIndex(s => s.id === id);
-    if (idx === -1) throw new Error("Seller not found");
-    
+    const idx = this.cache.findIndex((s) => s.id === id);
+    if (idx === -1) throw new Error('Seller not found');
+
+    if (updates.AkunSeller !== undefined) {
+      const nextAkun = updates.AkunSeller.trim().toLowerCase();
+      if (!nextAkun) throw new Error('Akun Seller wajib diisi');
+      if (this.cache.some((s) => s.id !== id && (s.AkunSeller || '').trim().toLowerCase() === nextAkun)) {
+        throw new Error(`Akun Seller "${updates.AkunSeller}" sudah terdaftar`);
+      }
+    }
     if (updates.kodeSeller) {
-      if (this.cache.some(s => s.kodeSeller === updates.kodeSeller && s.id !== id)) {
-        throw new Error("Kode Seller already exists");
+      if (this.cache.some((s) => s.kodeSeller === updates.kodeSeller && s.id !== id)) {
+        throw new Error('Kode Seller already exists');
       }
     }
 
@@ -199,220 +259,142 @@ class SellerServiceManager {
       ...this.cache[idx],
       ...updates,
       updatedAt: new Date().toISOString(),
-      syncStatus: 'PENDING'
+      syncStatus: 'PENDING',
     };
     this.saveCache();
-    
-    if (accessToken) {
-      await this.sync(accessToken);
+
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      void this.sync(accessToken);
     }
     return this.cache[idx];
   }
 
-  async delete(id: string, accessToken?: string) {
-    const idx = this.cache.findIndex(s => s.id === id);
+  async delete(id: string) {
+    const idx = this.cache.findIndex((s) => s.id === id);
     if (idx !== -1) {
-       // Ideally we might soft delete or mark for deletion
-       this.cache.splice(idx, 1);
-       this.saveCache();
-       // Try sync
-       const config = dbService.getCloudConfig();
-       if (config.appsScriptUrl) {
-         try {
-           await fetch(config.appsScriptUrl, {
-             method: 'POST',
-             body: JSON.stringify({ action: 'delete_master_seller', id })
-           });
-         } catch(e) {}
-       }
+      this.cache.splice(idx, 1);
+      this.saveCache();
+      const config = dbService.getCloudConfig();
+      if (config.appsScriptUrl) {
+        try {
+          await fetch(config.appsScriptUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ action: 'delete_master_seller', id }),
+          });
+        } catch {}
+      }
     }
   }
 
-  async sync(accessToken?: string) {
+  async sync(_accessToken?: string) {
     if (this.syncInProgress) return;
     this.syncInProgress = true;
-    
+
     try {
       const config = dbService.getCloudConfig();
-      if (!config.appsScriptUrl || config.appsScriptUrl.includes("Example_Apps_Script_Web_App")) {
-        this.syncInProgress = false;
+      if (!config.appsScriptUrl || config.appsScriptUrl.includes('Example_Apps_Script_Web_App')) {
         return;
       }
-      
-      // 1. Sync pending local changes TO cloud
-      const pendingSellers = this.cache.filter(s => s.syncStatus === 'PENDING');
+
+      // 1. Push pending local sellers TO cloud
+      const pendingSellers = this.cache.filter((s) => s.syncStatus === 'PENDING');
       if (pendingSellers.length > 0) {
         try {
-           const res = await fetch(config.appsScriptUrl, {
-             method: 'POST',
-             body: JSON.stringify({ action: 'sync_master_seller', sellers: pendingSellers })
-           });
-           const data = await res.json();
-           
-           if (data.success || (data.errors && data.errors.length < pendingSellers.length)) {
-             // Mark all pending as SYNCED except those that failed
-             // For simplicity, we just mark all SYNCED and let the next GET overwrite with truth
-             pendingSellers.forEach(p => {
-               const idx = this.cache.findIndex(s => s.id === p.id);
-               if (idx !== -1) {
-                  this.cache[idx].syncStatus = 'SYNCED';
-               }
-             });
-             this.saveCache();
-           }
-        } catch (e) {
-           console.warn("Error syncing sellers up", e);
-        }
-      }
-      
-      // 2. Sync FROM cloud
-      const getRes = await fetch(config.appsScriptUrl + '?action=get_master_seller');
-      if (getRes.ok) {
-         const data = await getRes.json();
-         if (data.success && data.values && Array.isArray(data.values)) {
-            const rawHeaders: string[] = Array.isArray(data.headers) 
-              ? data.headers.map((h: any) => String(h || "").toLowerCase().trim()) 
-              : [];
-
-            let nameColIdx = -1;
-            let codeColIdx = -1;
-            let idColIdx = -1;
-
-            if (rawHeaders.length > 0) {
-              for (let c = 0; c < rawHeaders.length; c++) {
-                const h = rawHeaders[c];
-                if ((h.includes("nama") || h.includes("seller") || h.includes("toko")) && !h.includes("kode") && !h.includes("admin") && !h.includes("no")) {
-                  if (nameColIdx === -1) nameColIdx = c;
-                } else if (h.includes("kode") && codeColIdx === -1) {
-                  codeColIdx = c;
-                } else if (h.includes("id") && idColIdx === -1) {
-                  idColIdx = c;
-                }
-              }
-            }
-
-            const remoteSellers: Seller[] = [];
-
-            data.values.forEach((row: any, rIdx: number) => {
-              if (!row) return;
-              let id = "";
-              let kodeSeller = "";
-              let nama = "";
-              let kategoriProduk = "";
-              let noHp = "";
-              let alamat = "";
-              let gps = "";
-              let statusAktif = "ACTIVE";
-              let targetHarian = 0;
-              let catatan = "";
-              let updatedAt = "";
-
-              if (Array.isArray(row)) {
-                if (nameColIdx !== -1 && row[nameColIdx] !== undefined) {
-                  nama = String(row[nameColIdx] || "").trim();
-                }
-                if (codeColIdx !== -1 && row[codeColIdx] !== undefined) {
-                  kodeSeller = String(row[codeColIdx] || "").trim();
-                }
-                if (idColIdx !== -1 && row[idColIdx] !== undefined) {
-                  id = String(row[idColIdx] || "").trim();
-                }
-
-                // If nama still empty, fallback through columns
-                if (!nama) {
-                  if (row[2] && String(row[2]).trim()) {
-                    nama = String(row[2]).trim();
-                    kodeSeller = kodeSeller || String(row[1] || "").trim();
-                    id = id || String(row[0] || "").trim();
-                  } else if (row[1] && String(row[1]).trim()) {
-                    nama = String(row[1]).trim();
-                    kodeSeller = kodeSeller || String(row[0] || "").trim();
-                  } else if (row[0] && String(row[0]).trim()) {
-                    nama = String(row[0]).trim();
-                  }
-                }
-
-                // Skip header rows if accidentally returned
-                const lowerName = nama.toLowerCase();
-                if (lowerName === "nama" || lowerName === "nama seller" || lowerName === "nama_seller" || lowerName === "seller" || lowerName === "id" || lowerName === "kode") {
-                  return;
-                }
-
-                if (!nama) return;
-
-                if (!kodeSeller) {
-                  kodeSeller = `KS-${nama.replace(/[^A-Z0-9]/ig, '').toUpperCase() || rIdx}`;
-                }
-                if (!id) {
-                  id = `SEL_${nama.replace(/[^A-Z0-9]/ig, '').toUpperCase() || rIdx}`;
-                }
-
-                kategoriProduk = String(row[3] || "");
-                noHp = String(row[4] || "");
-                alamat = String(row[5] || "");
-                gps = String(row[6] || "");
-                statusAktif = String(row[7] || "ACTIVE");
-                targetHarian = Number(row[8]) || 0;
-                catatan = String(row[9] || "");
-                updatedAt = String(row[10] || "");
-              } else if (typeof row === "object") {
-                nama = String(row.NamaSeller || row.nama || row.Nama || row.SellerName || row.Nama_Seller || row.seller || "").trim();
-                if (!nama) return;
-                const lowerName = nama.toLowerCase();
-                if (lowerName === "nama" || lowerName === "nama seller") return;
-                
-                kodeSeller = String(row.kodeSeller || row.KodeSeller || row.kode || `KS-${nama.replace(/[^A-Z0-9]/ig, '') || rIdx}`).trim();
-                id = String(row.id || row.ID || `SEL_${nama.replace(/[^A-Z0-9]/ig, '') || rIdx}`).trim();
-                kategoriProduk = row.kategoriProduk || row.KategoriProduk || "";
-                noHp = row.noHp || row.NoHp || "";
-                alamat = row.alamat || row.Alamat || "";
-                gps = row.gps || row.GPS || "";
-                statusAktif = row.statusAktif || row.StatusAktif || "ACTIVE";
-                targetHarian = Number(row.targetHarian || row.TargetHarian) || 0;
-                catatan = row.catatan || row.Catatan || "";
-                updatedAt = row.updatedAt || row.UpdatedAt || "";
-              }
-
-              remoteSellers.push({
-                id,
-                kodeSeller,
-                nama,
-                kategoriProduk,
-                noHp,
-                alamat,
-                gps,
-                statusAktif: statusAktif as any,
-                targetHarian,
-                catatan,
-                updatedAt,
-                syncStatus: "SYNCED"
-              });
-            });
-
-            // Upsert remote sellers safely matching by ID or case-insensitive Name
-            remoteSellers.forEach(rs => {
-               const normName = rs.nama.trim().toLowerCase();
-               const idx = this.cache.findIndex(ls => 
-                 (rs.id && ls.id === rs.id) || 
-                 (ls.nama && ls.nama.trim().toLowerCase() === normName)
-               );
-               if (idx === -1) {
-                  this.cache.push(rs);
-               } else if (this.cache[idx].syncStatus !== 'PENDING') {
-                  this.cache[idx] = {
-                    ...this.cache[idx],
-                    ...rs,
-                    nama: rs.nama.trim(),
-                    syncStatus: 'SYNCED'
-                  };
-               }
+          const res = await fetch(config.appsScriptUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ action: 'sync_master_seller', sellers: pendingSellers }),
+          });
+          const data = await res.json();
+          if (data.success || (data.errors && data.errors.length < pendingSellers.length)) {
+            pendingSellers.forEach((p) => {
+              const idx = this.cache.findIndex((s) => s.id === p.id);
+              if (idx !== -1) this.cache[idx].syncStatus = 'SYNCED';
             });
             this.saveCache();
-         }
+          }
+        } catch (e) {
+          console.warn('Error syncing sellers up', e);
+        }
       }
 
+      // 2. Pull ALL sellers FROM cloud (tanpa filter tanggal agar tidak hilang besoknya)
+      const getUrl = `${config.appsScriptUrl}${config.appsScriptUrl.includes('?') ? '&' : '?'}action=get_master_seller&_t=${Date.now()}`;
+      const getRes = await fetch(getUrl);
+      if (getRes.ok) {
+        const data = await getRes.json();
+        const remoteSellers: Seller[] = [];
+
+        if (data.success && Array.isArray(data.sellers) && data.sellers.length > 0) {
+          data.sellers.forEach((item: any, idx: number) => {
+            const norm = this.normalizeSeller(item, idx, 'SEL_CLOUD');
+            if (norm) remoteSellers.push(norm);
+          });
+        } else if (data.success && Array.isArray(data.values)) {
+          const headers: string[] = Array.isArray(data.headers)
+            ? data.headers.map((h: any) => String(h || '').toLowerCase().replace(/[\s_]+/g, ''))
+            : [];
+          const findCol = (names: string[], fallback: number) => {
+            const idx = headers.findIndex((h) => names.includes(h));
+            return idx !== -1 ? idx : fallback;
+          };
+          const hasAkunHeader = headers.includes('akunseller');
+          const iId = findCol(['id'], 0);
+          const iKode = findCol(['kodeseller', 'kode'], 1);
+          const iGudang = hasAkunHeader ? findCol(['namaseller', 'gudang'], 2) : -1;
+          const iAkun = hasAkunHeader ? findCol(['akunseller'], 3) : findCol(['namaseller', 'nama', 'seller'], 2);
+          const iKat = findCol(['kategori', 'kategoriproduk'], hasAkunHeader ? 4 : 3);
+          const iAdmin = findCol(['adminseller'], hasAkunHeader ? 5 : 4);
+          const iHp = findCol(['nohp', 'nohpadminseller'], hasAkunHeader ? 6 : 5);
+          const iAlamat = findCol(['alamat'], hasAkunHeader ? 7 : 6);
+          const iGps = findCol(['gps', 'titikgps'], hasAkunHeader ? 8 : 7);
+          const iTarget = findCol(['targetharian', 'jumlahpaketharian'], hasAkunHeader ? 11 : 10);
+          const iStatus = findCol(['status', 'statusaktif'], hasAkunHeader ? 12 : 11);
+          const iCatatan = findCol(['catatan'], hasAkunHeader ? 13 : 12);
+
+          data.values.forEach((row: any, rIdx: number) => {
+            if (!Array.isArray(row)) return;
+            const obj = {
+              id: row[iId],
+              kodeSeller: row[iKode],
+              NamaSeller: iGudang >= 0 ? row[iGudang] : '',
+              AkunSeller: row[iAkun],
+              kategoriProduk: row[iKat],
+              adminSeller: row[iAdmin],
+              NoHP: row[iHp],
+              Alamat: row[iAlamat],
+              gps: row[iGps],
+              targetHarian: row[iTarget],
+              statusAktif: row[iStatus] || 'ACTIVE',
+              catatan: row[iCatatan],
+            };
+            const norm = this.normalizeSeller(obj, rIdx, 'SEL_CLOUD');
+            if (norm) remoteSellers.push(norm);
+          });
+        }
+
+        if (remoteSellers.length > 0) {
+          remoteSellers.forEach((rs) => {
+            const normKey = rs.AkunSeller.toLowerCase();
+            const idx = this.cache.findIndex(
+              (ls) => (rs.id && ls.id === rs.id) || (ls.AkunSeller && ls.AkunSeller.trim().toLowerCase() === normKey)
+            );
+            if (idx === -1) {
+              this.cache.push(rs);
+            } else if (this.cache[idx].syncStatus !== 'PENDING') {
+              this.cache[idx] = {
+                ...this.cache[idx],
+                ...rs,
+                syncStatus: 'SYNCED',
+              };
+            }
+          });
+          this.saveCache();
+        }
+      }
     } catch (e) {
-      console.warn("Failed to sync sellers:", e);
+      console.warn('Failed to sync sellers:', e);
     } finally {
       this.syncInProgress = false;
     }
